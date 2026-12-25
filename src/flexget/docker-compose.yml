@@ -1,0 +1,192 @@
+# ============================================================
+# FlexGet 3.22.25 for TOS 7 (#1087)
+# - Upstream: https://github.com/Flexget/Flexget
+#   (MIT, see upstream-LICENSE.txt; GitHub repo license
+#   field says MIT, LICENSE text itself settles it:
+#   1,121 B, sha256
+#   35e41be01051fa5886876dfb1aad55e6b476e7e7c80010a7848e54e106f3669f,
+#   the canonical MIT text. The /license API endpoint
+#   returns spdx_id null for this repo, so the file text is
+#   the authority. No carve-out, no commercial licence.)
+#   Image definition is the upstream repo itself
+#   (Dockerfile, built by .github/workflows/docker.yml
+#   `build` job from the release tag; platforms
+#   linux/amd64, linux/arm64; push to docker.io/flexget/
+#   flexget AND ghcr.io/flexget/flexget -- this is the
+#   official image, not a third-party mirror).
+# - Image: flexget/flexget:3.22.25 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-25:
+#   amd64 131,618,764 B
+#   sha256:d79a657cc9a9106eb99450dcee99bbd7c4e773de07d9e0aaebd3e7523d7fa535,
+#   arm64 129,340,715 B
+#   sha256:c74bea8f13b48488f6faf31999c619e38d80db6a3b55b3e5d2f1f76574dc6dd9;
+#   manifest index sha256:d6062314d8bab71107f931baad0394df32f4c16ccbb78f3b82fd57bd7810b964.
+#   The version tag 3.22.25 is pinned; latest is prohibited
+#   (latest currently points at a tag pushed ~4 s later).
+#   GitHub release v3.22.25 (2026-12-24, not a prerelease);
+#   the Hub tag was pushed ~3 min after the release -- no
+#   DRIFT. Repo created 2011-03-22, 2,002 stars, 486 forks.
+# - License: MIT.
+# - Single container, ONE published port: Web UI + REST API
+#   on 5050 inside, 19701 on the NAS (the x-app-meta web
+#   port). Plain HTTP, no TLS. All state lives in /config
+#   only (config.yml, db-config.sqlite, flexget.log,
+#   .config-lock, .webui_password, plugins/, components/).
+# - Non-root: the image declares NO user (root by default),
+#   so this package repeats user "1000:1000" (verify wants
+#   user: explicit). FlexGet is pure Python and does no
+#   privileged operation (no chown/chmod/capability/setuid,
+#   no /proc or /sys use in the start path -- see
+#   research/terramaster-apps-1087.md section 3).
+# - Config (the gating question): upstream does NOT create
+#   config.yml on first start (Manager._init_config with
+#   create=False raises OSError "No configuration file
+#   found"). The entrypoint wrapper below therefore writes
+#   the minimal config on first start (web_server: true +
+#   tasks: {} -- upstream's own empty-config template),
+#   then execs `flexget -c $CONFIG daemon start`
+#   (foreground; -d/--daemonize is opt-in). The web server
+#   registers only on daemon start (manager.daemon.started
+#   event) with the config defaults bind 0.0.0.0, port 5050,
+#   web_ui true. The image has NO ExposedPorts, but that
+#   does not block publishing 19701:5050.
+# - Auth (S4): the Web UI + REST API require a login, and
+#   with no password set the login API answers 401 with
+#   "set a password via the command line by running
+#   `flexget web passwd <new_password>`". There is NO fixed
+#   default password. TOS has no container exec UI, so the
+#   wrapper sets a random 24-hex-char password on first
+#   start (flexget web passwd, zxcvbn-checked, hash stored
+#   in db-config.sqlite), saves it to
+#   /config/.webui_password (0600) and prints it ONCE in
+#   the container log -- the same first-start-secret shape
+#   as openmule's token (#1086) and 2fauth's .app_key.
+#   Restarts reuse the saved password. No literal secret
+#   is written in this file (F10). The reviewer signs in
+#   with the password from the log; the user changes it
+#   with `flexget web passwd <new-password>`. The F10
+#   suspicion on a log-printed first-start password
+#   (rct-manager precedent, unresolved) is disclosed in
+#   all 26 langs and in Remarks -- see research section 5.
+# - D18: if the TOS appdata dir is root-owned, uid 1000
+#   cannot write /config and the daemon cannot start at
+#   all (fail-closed: _init_config raises OSError). The
+#   wrapper therefore probes /config writability and falls
+#   back to a live dir (/tmp/flexget-live) when it is not
+#   writable -- config, DB, log and password marker all
+#   move there and do not survive a container recreation
+#   (degraded mode, disclosed in the .lang). WARNING: the
+#   same live-dir fallback drew F2/F8 in Tile38 -2, Pluton
+#   -2 and GOFF -3 (2026-12-23), so this fallback is a
+#   CANDIDATE until boot-check Phase C measures it in
+#   chroot. If Phase C shows the same flags, remove the
+#   fallback and rely on the TOS installer's chown (Loki
+#   #107 precedent). See research section 4.
+# - Download clients: Transmission, qBittorrent, Deluge
+#   and others are OPTIONAL task plugins. With the shipped
+#   empty task list the daemon idles and contacts nothing
+#   but the Web UI; it talks to a download client only
+#   when a task the user writes names one. RSS + the
+#   built-in download: plugin work standalone.
+# - Telemetry (C8): no telemetry, no analytics. The
+#   version check (PyPI) runs only when a task configures
+#   the version_checker plugin (off by default) or when
+#   the Web UI's version page is opened (on demand).
+#   Everything else the app contacts is what the user's
+#   tasks configure (feeds, clients, notification
+#   services).
+# - Web UI v2 is experimental upstream ("not recommended
+#   for new users") -- disclosed in all 26 langs and in
+#   Remarks. The package ships NO tasks: define tasks in
+#   config.yml or the Web UI config editor before anything
+#   is downloaded (C9).
+# - Healthcheck: the image ships NO healthcheck and NO
+#   curl/wget (only ca-certificates + tzdata were added),
+#   so the compose adds a Python probe: GET / on
+#   127.0.0.1:5050 via urllib (follows the redirect to
+#   the v2 UI index). The default app's start_page would
+#   404 when _home is unset, but the v2 UI grafts over '/'
+#   after it, so GET / is expected to answer 200 -- the
+#   boot check (Phase G) must measure the real code before
+#   this probe is trusted. Not a --version probe.
+# - read_only is NOT set (the app writes only under
+#   /config, or the live dir in the D18 fallback). No /tmp
+#   tmpfs is declared.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: flexget/flexget:3.22.25
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      # HOME=/config: flexget's Manager calls
+      # Path('~/.flexget').expanduser() unconditionally at startup
+      # (manager.py _init_config) -- with no HOME and no passwd
+      # entry for uid 1000, pathlib raises RuntimeError and the
+      # daemon dies before starting (measured in the chroot
+      # harness with a clean env). The image sets no HOME.
+      - HOME=/config
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/config:/config
+    ports:
+      - "19701:5050"
+    # Wrapper entrypoint (precedent: argus / 2fauth /
+    # apprise-api use the same sh -c shape for first-run
+    # file creation). It (1) picks the config dir -- /config
+    # normally, a live dir when /config is not writable
+    # (D18; see header -- the fallback is a candidate until
+    # boot-check Phase C measures it), (2) writes the
+    # minimal config (web_server: true + tasks: {}) when
+    # missing, (3) sets a random Web UI password on first
+    # start and prints it ONCE in the log, then (4) execs
+    # the daemon in the foreground.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        CFGDIR=/config
+        LIVE=/tmp/flexget-live
+        CONFIG=/config/config.yml
+        if [ ! -w /config ]; then
+          echo "WARNING: /config is not writable (TOS appdata root-owned?); using live dir $LIVE -- settings will not survive a container recreation"
+          mkdir -p "$LIVE"
+          CFGDIR="$LIVE"
+          CONFIG="$LIVE/config.yml"
+        fi
+        if [ ! -f "$CONFIG" ]; then
+          cat > "$CONFIG" <<'CONFIG_EOF'
+        web_server: true
+        tasks: {}
+        CONFIG_EOF
+        fi
+        PW_FILE="$CFGDIR/.webui_password"
+        if [ ! -s "$PW_FILE" ]; then
+          PW=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          if flexget -c "$CONFIG" web passwd "$PW" > /tmp/.flexget-passwd.log 2>&1; then
+            printf '%s' "$PW" > "$PW_FILE"
+            chmod 600 "$PW_FILE"
+            echo "FlexGet Web UI password (first start only, also saved in $PW_FILE, mode 600): $PW"
+          else
+            echo "WARNING: could not set the Web UI password (see /tmp/.flexget-passwd.log); set it later with: flexget web passwd <new-password>"
+          fi
+        fi
+        exec flexget -c "$CONFIG" daemon start
+    # Healthcheck: Python's own urllib (no curl/wget in the
+    # image). GET / is the v2 UI index (200 expected; the
+    # boot check measures the real code first -- see header).
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5050/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+x-app-meta:
+  web:
+    port: 19701
+    protocol: http
